@@ -909,19 +909,52 @@ async function maybeShowWhatsNew(onboardingDone) {
     return;
   }
   if (!sections.length) return;
-  $('whatsNewTitle').textContent = `Klutz обновился до ${v.app}`;
+  showVersions(sections, v.app);
+}
+
+const RU_MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+
+// «2026-09-18» → «18 сентября 2026 г.»; чего не разобрали — как есть.
+function ruDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+  if (!m) return iso || '';
+  return `${Number(m[3])} ${RU_MONTHS[Number(m[2]) - 1]} ${m[1]} г.`;
+}
+
+function showVersions(sections, app) {
   $('whatsNewList').innerHTML = sections
-    .map(
-      (s) =>
-        (sections.length > 1 ? `<h4>${esc(s.version === 'Не выпущено' ? v.app : s.version)}</h4>` : '') +
-        s.items.map((i) => `<details><summary>${esc(i.title)}</summary><p>${esc(i.text)}</p></details>`).join('')
-    )
+    .map((s) => {
+      const beta = s.version === 'Не выпущено';
+      const date = beta ? 'Ещё не выпущена' : ruDate(s.date);
+      return (
+        `<section class="whats-new-ver"><h4>${esc(beta ? app : s.version)}</h4>` +
+        (date ? `<div class="whats-new-date">${esc(date)}</div>` : '') +
+        s.summary.map((p) => `<p>${esc(p)}</p>`).join('') +
+        '</section>'
+      );
+    })
     .join('');
+  $('whatsNewList').scrollTop = 0;
   $('whatsNewOverlay').classList.remove('hidden');
 }
 
-$('whatsNewOkBtn').onclick = () => $('whatsNewOverlay').classList.add('hidden');
+function closeVersions() {
+  $('whatsNewOverlay').classList.add('hidden');
+}
+
+$('whatsNewCloseBtn').onclick = closeVersions;
+$('whatsNewOverlay').addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) closeVersions();
+});
 $('whatsNewChangelogBtn').onclick = () => window.zapret.openExternalUrl(`${KLUTZ_REPO_URL}/blob/main/CHANGELOG.md`);
+$('historyBtn').onclick = async () => {
+  const [v, sections] = await Promise.all([window.zapret.getVersions(), callSafe(window.zapret.getVersionHistory())]);
+  if (!Array.isArray(sections) || !sections.length) {
+    showToast('История версий недоступна', 'error');
+    return;
+  }
+  showVersions(sections, v.app);
+};
 
 const KLUTZ_CHECKED_KEY = 'klutzUpdateCheckedAt';
 const KLUTZ_SEEN_KEY = 'klutzLatestSeen';
@@ -1851,6 +1884,10 @@ $('cmdInput').onkeydown = (e) => {
   }
 };
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('whatsNewOverlay').classList.contains('hidden')) {
+    closeVersions();
+    return;
+  }
   if (e.key === 'Escape' && !aboutOverlay.classList.contains('hidden')) {
     aboutOverlay.classList.add('hidden');
     return;

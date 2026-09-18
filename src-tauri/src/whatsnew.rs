@@ -3,6 +3,9 @@
 //! Самообновления у Klutz нет — новая версия ставится поверх, — и о том, что
 //! изменилось, человек узнавал разве что случайно. При первом открытии после
 //! обновления окно показывает разделы новее той версии, что стояла раньше.
+//! Под заголовком раздела — абзацы `> …` «для людей»: их окно и показывает,
+//! а технические пункты остаются для GitHub. Нет абзацев — берём первые
+//! фразы пунктов.
 
 use serde::Serialize;
 
@@ -13,7 +16,10 @@ pub const UNRELEASED: &str = "Не выпущено";
 
 /// Сколько разделов показываем разом: после долгого перерыва их может
 /// накопиться десяток, и окно превратилось бы в простыню.
-pub const MAX_SECTIONS: usize = 3;
+pub const MAX_SECTIONS: usize = 5;
+
+/// Сколько пунктов берём в пересказ, если абзацев «для людей» нет.
+const FALLBACK_ITEMS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Item {
@@ -26,6 +32,12 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Section {
     pub version: String,
+    /// Дата из заголовка, `ГГГГ-ММ-ДД`; у «Не выпущено» пусто.
+    pub date: String,
+    /// Абзацы для людей — их и показывает окно.
+    pub summary: Vec<String>,
+    /// Технические пункты: окну не нужны, в ответ не уходят.
+    #[serde(skip)]
     pub items: Vec<Item>,
 }
 
@@ -69,13 +81,32 @@ pub fn parse(md: &str) -> Vec<Section> {
     for line in md.lines() {
         if let Some(h) = line.strip_prefix("## ") {
             закрыть(&mut out, &mut cur);
-            let version = h.split(" — ").next().unwrap_or(h).trim().to_string();
-            out.push(Section { version, items: Vec::new() });
+            let mut parts = h.splitn(2, " — ");
+            let version = parts.next().unwrap_or(h).trim().to_string();
+            let date = parts.next().unwrap_or("").trim().to_string();
+            out.push(Section { version, date, summary: Vec::new(), items: Vec::new() });
             continue;
         }
         if out.is_empty() {
             continue;
         }
+        if let Some(q) = line.strip_prefix('>') {
+            закрыть(&mut out, &mut cur);
+            let q = чисто(q.trim());
+            let section = out.last_mut().expect("раздел есть");
+            match (q.is_empty(), section.summary.last_mut()) {
+                (true, _) => section.summary.push(String::new()),
+                // Строка цитаты без пустой `>` между ними — тот же абзац.
+                (false, Some(last)) if !last.is_empty() => {
+                    last.push(' ');
+                    last.push_str(&q);
+                }
+                (false, Some(last)) => *last = q,
+                (false, None) => section.summary.push(q),
+            }
+            continue;
+        }
+
         if let Some(rest) = line.strip_prefix("- ") {
             закрыть(&mut out, &mut cur);
             cur = Some(rest.trim().to_string());
@@ -93,6 +124,12 @@ pub fn parse(md: &str) -> Vec<Section> {
         }
     }
     закрыть(&mut out, &mut cur);
+    for s in &mut out {
+        s.summary.retain(|p| !p.is_empty());
+        if s.summary.is_empty() {
+            s.summary = s.items.iter().take(FALLBACK_ITEMS).map(|i| i.title.clone()).collect();
+        }
+    }
     out
 }
 
@@ -111,7 +148,7 @@ pub fn select(sections: &[Section], current: &str, since: Option<&str>) -> Vec<S
         if Some(s.version.as_str()) == since {
             break;
         }
-        if s.items.is_empty() {
+        if s.summary.is_empty() {
             continue;
         }
         out.push(s.clone());
@@ -124,6 +161,16 @@ pub fn select(sections: &[Section], current: &str, since: Option<&str>) -> Vec<S
 
 pub fn whats_new(current: &str, since: Option<&str>) -> Vec<Section> {
     select(&parse(CHANGELOG), current, since)
+}
+
+/// Вся история версий — для кнопки рядом с «О программе». «Не выпущено»
+/// показываем только бете: у выпущенной сборки его в файле быть не должно.
+pub fn history(current: &str) -> Vec<Section> {
+    let released = parse(CHANGELOG).iter().any(|s| s.version == current);
+    parse(CHANGELOG)
+        .into_iter()
+        .filter(|s| !s.summary.is_empty() && !(released && s.version == UNRELEASED))
+        .collect()
 }
 
 #[cfg(test)]
@@ -141,6 +188,11 @@ mod unit_tests {
 - На 1.10.2 ALT11 упал с 36 до 12. Второе предложение.
 
 ## 1.4.0-beta.1 — 2026-09-13
+
+> Klutz сам собирает адреса игры,
+> одной кнопкой.
+>
+> Второй абзац с `кодом`.
 
 Бета: абзац вне списка.
 
@@ -164,6 +216,12 @@ mod unit_tests {
         // Абзац вне списка пунктом не становится, обратные кавычки убраны.
         assert_eq!(s[1].items.len(), 1);
         assert!(s[1].items[0].text.contains("1.4.0-beta.1 новее"), "{}", s[1].items[0].text);
+        // Дата из заголовка, абзацы «для людей» склеены по строкам.
+        assert_eq!(s[1].date, "2026-09-13");
+        assert_eq!(s[1].summary, vec!["Klutz сам собирает адреса игры, одной кнопкой.", "Второй абзац с кодом."]);
+        // Без абзацев — первые фразы пунктов.
+        assert_eq!(s[0].date, "");
+        assert_eq!(s[0].summary, vec!["Сбор адресов игры не находил ничего.", "На 1.10.2 ALT11 упал с 36 до 12."]);
     }
 
     #[test]
@@ -187,5 +245,11 @@ mod unit_tests {
         let s = parse(CHANGELOG);
         assert!(s.len() > 3, "в CHANGELOG должны найтись разделы");
         assert!(s.iter().all(|x| x.items.iter().all(|i| !i.title.is_empty())));
+        // У каждой выпущенной версии — дата и свой абзац для людей.
+        for x in s.iter().filter(|x| x.version != UNRELEASED) {
+            assert_eq!(x.date.len(), 10, "{}: дата", x.version);
+            assert!(!x.summary.is_empty(), "{}: нет абзаца", x.version);
+        }
+        assert!(history("1.4.3").iter().all(|x| x.version != UNRELEASED));
     }
 }

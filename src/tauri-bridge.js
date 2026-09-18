@@ -169,6 +169,7 @@
     openListFile: (file) => invoke('open_list_file', { file }),
     reconNetwork: () => invoke('recon_network'),
     getWhatsNew: (since) => invoke('get_whats_new', { since: since || null }),
+    getVersionHistory: () => invoke('get_version_history'),
     trialLatestRelease: () => invoke('trial_latest_release'),
     developerReport: () => invoke('developer_report'),
     // Отказ приходит отказом промиса со строкой ошибки.

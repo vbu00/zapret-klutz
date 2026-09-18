@@ -2552,6 +2552,12 @@ pub fn get_whats_new(app: AppHandle, since: Option<String>) -> Vec<crate::whatsn
     crate::whatsnew::whats_new(&app.package_info().version.to_string(), since.as_deref())
 }
 
+/// Вся история версий — кнопка рядом с «О программе».
+#[tauri::command(async)]
+pub fn get_version_history(app: AppHandle) -> Vec<crate::whatsnew::Section> {
+    crate::whatsnew::history(&app.package_info().version.to_string())
+}
+
 /// Системный прокси Windows. `null` — выключен.
 ///
 /// Тесты идут напрямую, а приложения вроде Discord — через системный прокси.

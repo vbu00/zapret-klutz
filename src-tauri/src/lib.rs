@@ -196,6 +196,7 @@ pub fn run() {
             commands::unexclude_site,
             commands::open_list_file,
             commands::get_whats_new,
+            commands::get_version_history,
             bg::trial_latest_release,
             commands::developer_report,
             bg::get_klutz_release,

@@ -52,15 +52,19 @@
   </div>
 </div>
 
-<!-- Что нового: один раз после обновления Klutz -->
+<!-- Что нового: один раз после обновления Klutz; она же — «История версий» -->
 <div id="whatsNewOverlay" class="modal-overlay hidden">
-  <div class="modal-card wide">
-    <h3 id="whatsNewTitle">Klutz обновился</h3>
-    <div class="whats-new-list" id="whatsNewList"></div>
-    <div class="modal-actions">
-      <button id="whatsNewChangelogBtn" class="btn ghost">Все изменения</button>
-      <button id="whatsNewOkBtn" class="btn primary">Понятно</button>
+  <div class="modal-card whats-new-card" role="dialog" aria-labelledby="whatsNewTitle">
+    <div class="whats-new-head">
+      <h3 id="whatsNewTitle">Что нового?</h3>
+      <button class="icon-btn whats-new-close" id="whatsNewCloseBtn" title="Закрыть" aria-label="Закрыть">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <line x1="3.5" y1="3.5" x2="12.5" y2="12.5"/><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"/>
+        </svg>
+      </button>
     </div>
+    <div class="whats-new-list" id="whatsNewList"></div>
+    <button class="whats-new-link" id="whatsNewChangelogBtn">Все изменения на GitHub</button>
   </div>
 </div>
 
@@ -310,6 +314,11 @@
             <line x1="1" y1="8" x2="2.6" y2="8"/><line x1="13.4" y1="8" x2="15" y2="8"/>
             <line x1="3.5" y1="3.5" x2="4.6" y2="4.6"/><line x1="11.4" y1="11.4" x2="12.5" y2="12.5"/>
             <line x1="3.5" y1="12.5" x2="4.6" y2="11.4"/><line x1="11.4" y1="4.6" x2="12.5" y2="3.5"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="historyBtn" title="История версий" aria-label="История версий">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.2 8a5.8 5.8 0 1 0 1.7-4.1"/><polyline points="2 1.8 2 4.6 4.8 4.6"/><polyline points="8 4.8 8 8 10.2 9.4"/>
           </svg>
         </button>
         <button class="icon-btn" id="aboutBtn" title="О программе" aria-label="О программе">
@@ -1289,6 +1298,7 @@
 </div>
 
 <script src="tauri-bridge.js"></script>
+<script src="tooltip.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

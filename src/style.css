@@ -2131,14 +2131,20 @@ html[data-theme="dark"] .modal-overlay { background: rgba(0,0,0,.62); }
 /* Три кнопки «Позже / Страница релиза / Скачать и установить» — шире
    обычного, но не шире окна. */
 .modal-card.update-card { width: min(540px, calc(100vw - 32px)); }
-.whats-new-list { max-height: 55vh; overflow-y: auto; margin: 0 0 18px; }
-.whats-new-list h4 { margin: 14px 0 4px; font-size: 13px; font-weight: 600; color: var(--tx-5); }
-.whats-new-list h4:first-child { margin-top: 0; }
-.whats-new-list details { padding: 9px 0; border-top: 1px solid var(--line-row); }
-.whats-new-list details:first-child,
-.whats-new-list h4 + details { border-top: 0; }
-.whats-new-list summary { cursor: pointer; font-size: 14.5px; line-height: 1.5; color: var(--tx-2); }
-.modal-card .whats-new-list details p { margin: 6px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--tx-4); }
+/* «Что нового» — как у Яндекс Музыки: заголовок и крестик, версии с датой
+   сплошным текстом, между ними тонкая черта, снизу неприметная ссылка. */
+.modal-card.whats-new-card { width: min(520px, calc(100vw - 32px)); padding: 24px 0 18px; }
+.whats-new-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 20px 0 26px; margin-bottom: 10px; }
+.modal-card .whats-new-head h3 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+.whats-new-close { width: 32px; height: 32px; border-radius: 50%; }
+.whats-new-list { max-height: min(62vh, 560px); overflow-y: auto; padding: 0 26px; }
+.whats-new-ver { padding: 18px 0; border-top: 1px solid var(--line-row); }
+.whats-new-ver:first-child { border-top: 0; padding-top: 8px; }
+.whats-new-ver h4 { margin: 0; font-size: 17px; font-weight: 700; color: var(--tx); }
+.whats-new-date { margin-top: 2px; font-size: 13px; color: var(--tx-5); }
+.modal-card .whats-new-ver p { margin: 12px 0 0; font-size: 15px; line-height: 1.6; color: var(--tx-2); }
+.whats-new-link { display: block; margin: 12px auto 0; padding: 4px 8px; border: 0; background: none; font: inherit; font-size: 13px; color: var(--tx-5); cursor: pointer; }
+.whats-new-link:hover { color: var(--tx); text-decoration: underline; }
 .update-notes-actions { margin-top: 10px; }
 .klutz-update-notes { max-height: 50vh; overflow-y: auto; margin: 0 0 16px; white-space: pre-wrap; font-size: 13.5px; line-height: 1.6; color: var(--tx-3); }
 .klutz-update-progress { margin: -4px 0 14px; font-size: 13.5px; color: var(--tx-3); }
@@ -2213,4 +2219,30 @@ html[data-theme="dark"] .tour-highlight { box-shadow: 0 0 0 9999px rgba(0,0,0,.7
   .hero { flex-direction: column; }
   .hero-side { width: 100%; }
   .srow-expand { grid-template-columns: 1fr; }
+}
+
+/* Подсказки (tooltip.js) — как Tooltip в shadcn/ui: инверсные цвета,
+   появление с лёгким увеличением и сдвигом от той стороны, где элемент. */
+.tooltip {
+  position: fixed;
+  z-index: 3000;
+  display: none;
+  max-width: 320px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--tx);
+  color: var(--raised);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-line;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(.95) translateY(4px);
+  transform-origin: 50% 100%;
+  transition: opacity .12s ease, transform .12s ease;
+}
+.tooltip[data-side="bottom"] { transform: scale(.95) translateY(-4px); transform-origin: 50% 0; }
+.tooltip.open { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .tooltip { transition: none; }
 }
