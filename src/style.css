@@ -2227,6 +2227,9 @@ html[data-theme="dark"] .tour-highlight { box-shadow: 0 0 0 9999px rgba(0,0,0,.7
   position: fixed;
   z-index: 3000;
   display: none;
+  /* Без max-content плашка у правого края сжималась и «История версий»
+     ломалась на две строки. */
+  width: max-content;
   max-width: 320px;
   padding: 6px 12px;
   border-radius: 8px;
@@ -2238,11 +2241,25 @@ html[data-theme="dark"] .tour-highlight { box-shadow: 0 0 0 9999px rgba(0,0,0,.7
   pointer-events: none;
   opacity: 0;
   transform: scale(.95) translateY(4px);
-  transform-origin: 50% 100%;
+  transform-origin: var(--arrow-x, 50%) 100%;
   transition: opacity .12s ease, transform .12s ease;
 }
-.tooltip[data-side="bottom"] { transform: scale(.95) translateY(-4px); transform-origin: 50% 0; }
+.tooltip[data-side="bottom"] { transform: scale(.95) translateY(-4px); transform-origin: var(--arrow-x, 50%) 0; }
 .tooltip.open { opacity: 1; transform: none; }
+/* Стрелка — повёрнутый квадратик того же цвета, как в shadcn. */
+.tooltip::after {
+  content: '';
+  position: absolute;
+  left: var(--arrow-x, 50%);
+  bottom: -4px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 2px;
+  background: inherit;
+  transform: rotate(45deg);
+}
+.tooltip[data-side="bottom"]::after { bottom: auto; top: -4px; }
 @media (prefers-reduced-motion: reduce) {
   .tooltip { transition: none; }
 }

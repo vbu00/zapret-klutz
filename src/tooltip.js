@@ -10,7 +10,8 @@
   const OPEN_DELAY = 500;
   // Сколько после закрытия соседняя подсказка открывается без задержки.
   const WARM_WINDOW = 400;
-  const GAP = 8;
+  // Отступ с учётом стрелки.
+  const GAP = 10;
   const EDGE = 8;
 
   const tip = document.createElement('div');
@@ -48,6 +49,9 @@
     tip.style.left = `${Math.round(left)}px`;
     tip.style.top = `${Math.round(top)}px`;
     tip.dataset.side = side;
+    // Стрелка смотрит в центр элемента, даже когда плашку прижало к краю окна.
+    const arrow = Math.min(Math.max(r.left + r.width / 2 - left, 12), w - 12);
+    tip.style.setProperty('--arrow-x', `${Math.round(arrow)}px`);
   }
 
   function show() {
