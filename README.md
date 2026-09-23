@@ -1,8 +1,14 @@
 # Klutz
 
+[![GUI для zapret-discord-youtube](https://img.shields.io/badge/GUI%20%D0%B4%D0%BB%D1%8F-zapret--discord--youtube-2ea44f?logo=github&logoColor=white)](https://github.com/Flowseal/zapret-discord-youtube)
+
 Графическая оболочка для обхода блокировок Discord, YouTube и игровых
 сервисов на Windows. Управляет [zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube)
-и встроенным [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) для Telegram.
+от [Flowseal](https://github.com/Flowseal) и встроенным
+[tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) для Telegram.
+
+Klutz — не форк: кода Flowseal в нём нет, он сам скачивает их релиз,
+подбирает рабочую стратегию и следит за ней.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/main-dark.png">
