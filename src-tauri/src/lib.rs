@@ -73,7 +73,13 @@ pub fn run() {
             tgws::ensure_settings(&handle);
 
             tray::build(&handle)?;
-            tgws::adopt_existing(&handle);
+            // Не в главном потоке: поиск чужого прокси спрашивает netstat, а
+            // тот на свежей загрузке Windows отвечает долго — окно всё это
+            // время оставалось белым, а трей не отзывался (AppHangXProcB1).
+            {
+                let h = handle.clone();
+                std::thread::spawn(move || tgws::adopt_existing(&h));
+            }
             monitor::start(handle.clone());
             autotest::start(handle.clone());
             // Автозапуск, «Discord без QUIC» и строки hosts: вернуть, если их

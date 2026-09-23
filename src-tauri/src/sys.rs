@@ -1,7 +1,9 @@
 //! Тонкие обёртки над системными утилитами Windows (sc/net/tasklist/reg/schtasks).
 //! Абсолютных путей намеренно не берём — но и окон не показываем.
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -137,31 +139,87 @@ pub fn for_each_line<R: std::io::Read>(r: R, mut f: impl FnMut(String)) {
     }
 }
 
+/// Сколько ждём системную утилиту, прежде чем считать её зависшей.
+///
+/// Ожидание было вечным, и это однажды повесило всё приложение: `netstat`
+/// на свежей загрузке Windows (да ещё при загруженном сетевом фильтре)
+/// отвечал минутами, а поток, который его ждал, стоял вместе с ним. Лучше
+/// вернуть пустой ответ, чем встать намертво.
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Запускает команду, отдаёт stdout. Ошибку не считаем фатальной — многие
 /// из этих утилит возвращают ненулевой код на «ничего не найдено».
 pub fn run(program: &str, args: &[&str]) -> String {
-    #[allow(unused_mut)]
-    let mut cmd = Command::new(system_exe(program));
-    cmd.args(args);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    match cmd.output() {
-        Ok(out) => {
-            let mut s = decode_console(&out.stdout);
-            s.push_str(&decode_console(&out.stderr));
-            s
-        }
-        Err(_) => String::new(),
-    }
+    run_timeout(program, args, RUN_TIMEOUT).0
 }
 
 pub fn run_ok(program: &str, args: &[&str]) -> bool {
+    run_timeout(program, args, RUN_TIMEOUT).1
+}
+
+/// То же, но со своим сроком ожидания: вывод и «завершилась успешно».
+/// Не уложилась — процесс убиваем, вывод отдаём тот, что успел прийти.
+pub fn run_timeout(program: &str, args: &[&str], limit: Duration) -> (String, bool) {
     #[allow(unused_mut)]
     let mut cmd = Command::new(system_exe(program));
-    cmd.args(args);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.output().map(|o| o.status.success()).unwrap_or(false)
+    let Ok(mut child) = cmd.spawn() else { return (String::new(), false) };
+    // Трубы читаем отдельными потоками: у вывода в трубе есть предел, и
+    // утилита, которую никто не читает, засыпает на записи, так и не
+    // дойдя до выхода.
+    let mut readers = Vec::new();
+    for pipe in [child.stdout.take().map(Pipe::Out), child.stderr.take().map(Pipe::Err)]
+        .into_iter()
+        .flatten()
+    {
+        readers.push(std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            match pipe {
+                Pipe::Out(mut r) => {
+                    let _ = r.read_to_end(&mut buf);
+                }
+                Pipe::Err(mut r) => {
+                    let _ = r.read_to_end(&mut buf);
+                }
+            }
+            buf
+        }));
+    }
+    let deadline = Instant::now() + limit;
+    let mut ok = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                ok = status.success();
+                break;
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            // Не дождались (или ждать больше нечего) — убиваем, иначе трубы
+            // не закроются и потоки-читатели останутся висеть.
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    let mut out = String::new();
+    for r in readers {
+        if let Ok(buf) = r.join() {
+            out.push_str(&decode_console(&buf));
+        }
+    }
+    (out, ok)
+}
+
+enum Pipe {
+    Out(std::process::ChildStdout),
+    Err(std::process::ChildStderr),
 }
 
 pub struct SvcState {
@@ -337,6 +395,25 @@ pub fn installed_service_strategy() -> Option<String> {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn вывод_команды_доходит_целиком() {
+        let (out, ok) = run_timeout("cmd", &["/c", "echo привет"], Duration::from_secs(20));
+        assert!(ok, "команда должна завершиться успешно");
+        assert!(out.trim().ends_with("привет"), "{out}");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn зависшую_команду_не_ждём_вечно() {
+        // ping -n 20 — это ~19 секунд; со сроком в полсекунды вызов обязан
+        // вернуться сразу и сказать, что успехом дело не кончилось.
+        let начало = Instant::now();
+        let (_, ok) = run_timeout("ping", &["-n", "20", "127.0.0.1"], Duration::from_millis(500));
+        assert!(!ok, "не уложившаяся команда не может считаться успешной");
+        assert!(начало.elapsed() < Duration::from_secs(5), "ждали {:?}", начало.elapsed());
+    }
 
     #[test]
     fn utf8_проходит_как_есть() {

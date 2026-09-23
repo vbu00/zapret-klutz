@@ -170,8 +170,18 @@ pub fn probe_health(s: &TgSettings) -> bool {
 
 /// Имя образа процесса по PID — чтобы не принять за свой прокси чужую
 /// программу, занявшую тот же порт.
+/// Кто занимает порт и как называется — сведения справочные: без них Klutz
+/// просто не усыновит чужой процесс. Ждать их дольше нескольких секунд
+/// смысла нет.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn image_name(pid: u32) -> Option<String> {
-    let out = sys::run("tasklist", &["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
+    let out = sys::run_timeout(
+        "tasklist",
+        &["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"],
+        PROBE_TIMEOUT,
+    )
+    .0;
     // Формат CSV: "имя.exe","PID","сессия",…
     out.lines()
         .find(|l| l.starts_with('"'))
@@ -183,7 +193,7 @@ fn image_name(pid: u32) -> Option<String> {
 /// переживший наш прошлый запуск (падение, убийство приложения) — иначе он
 /// продолжит обслуживать трафик, пока интерфейс показывает «выключено».
 pub fn pid_listening_on(port: u16) -> Option<u32> {
-    for line in sys::run("netstat", &["-ano"]).lines() {
+    for line in sys::run_timeout("netstat", &["-ano"], PROBE_TIMEOUT).0.lines() {
         let l = line.trim();
         if !l.starts_with("TCP") || !l.to_uppercase().contains("LISTENING") {
             continue;
