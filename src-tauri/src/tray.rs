@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager,
+    AppHandle, Emitter, Manager, WebviewWindow,
 };
 
 use crate::state::AppState;
@@ -20,8 +20,26 @@ use crate::winws;
 pub const TRAY_ID: &str = "klutz-tray";
 pub const POPUP: &str = "tray-menu";
 
+/// Рисует ли страница окна. Tauri прячет и сворачивает только само окно, а
+/// WebView2 о том не знает и продолжает крутить анимации: спрятанное в трей
+/// окно грызло треть ядра и видеокарту, игры подлагивали.
+pub fn set_rendering(w: &WebviewWindow, on: bool) {
+    #[cfg(windows)]
+    let _ = w.with_webview(move |wv| unsafe {
+        let _ = wv.controller().SetIsVisible(on);
+    });
+    #[cfg(not(windows))]
+    let _ = (w, on);
+}
+
+pub fn hide(w: &WebviewWindow) {
+    let _ = w.hide();
+    set_rendering(w, false);
+}
+
 pub fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        set_rendering(&w, true);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -279,7 +297,7 @@ fn open_popup(app: &AppHandle, rect: tauri::Rect) {
 pub fn hide_popup(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(POPUP) {
         if w.is_visible().unwrap_or(false) {
-            let _ = w.hide();
+            hide(&w);
             *LAST_HIDE.lock().unwrap() = Some(Instant::now());
         }
     }
@@ -345,6 +363,7 @@ pub fn tray_menu_ready(app: AppHandle, width: f64, height: f64) {
     let _ = w.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
     let _ = w.set_size(tauri::PhysicalSize::new(pw as u32, ph as u32));
     if !w.is_visible().unwrap_or(false) {
+        set_rendering(&w, true);
         let _ = w.show();
     }
     let _ = w.set_focus();

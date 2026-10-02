@@ -4,6 +4,15 @@
 
 const $ = (id) => document.getElementById(id);
 
+// Окно не в фокусе (сверху игра или другая программа) — бесконечные анимации
+// на паузе: иначе они 60 раз в секунду дёргают видеокарту, которая нужна не нам.
+{
+  const idle = () => document.body.classList.toggle('idle', !document.hasFocus());
+  window.addEventListener('focus', idle);
+  window.addEventListener('blur', idle);
+  idle();
+}
+
 const shell = $('shell');
 const dropZone = $('dropZone');
 const loadError = $('loadError');

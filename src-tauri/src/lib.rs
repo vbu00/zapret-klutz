@@ -95,7 +95,7 @@ pub fn run() {
             let autostarted = std::env::args().any(|a| a == "--autostart");
             if let Some(w) = app.get_webview_window("main") {
                 if autostarted {
-                    let _ = w.hide();
+                    tray::hide(&w);
                 }
             }
 
@@ -127,11 +127,20 @@ pub fn run() {
                 }
                 return;
             }
-            // Закрытие окна прячет в трей, а не завершает работу — иначе
-            // обход умрёт вместе с окном. Настоящий выход — через меню трея.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            let Some(w) = window.app_handle().get_webview_window(window.label()) else { return };
+            match event {
+                // Закрытие окна прячет в трей, а не завершает работу — иначе
+                // обход умрёт вместе с окном. Настоящий выход — через меню трея.
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    tray::hide(&w);
+                }
+                // Свёрнутое окно не рисует; развернули из панели задач — рисует снова.
+                WindowEvent::Resized(_) => {
+                    let shown = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
+                    tray::set_rendering(&w, shown);
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
