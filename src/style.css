@@ -2263,8 +2263,3 @@ html[data-theme="dark"] .tour-highlight { box-shadow: 0 0 0 9999px rgba(0,0,0,.7
 @media (prefers-reduced-motion: reduce) {
   .tooltip { transition: none; }
 }
-
-/* Окно не в фокусе — анимации стоят (renderer.js). */
-body.idle *,
-body.idle *::before,
-body.idle *::after { animation-play-state: paused !important; }
