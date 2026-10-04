@@ -1,6 +1,6 @@
 {
   "name": "zapret-klutz",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "private": true,
   "description": "Klutz — GUI для zapret-discord-youtube и TgWsProxy (Tauri)",
   "scripts": {

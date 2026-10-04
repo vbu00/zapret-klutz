@@ -486,6 +486,63 @@ pub fn reset_game_targets(app: AppHandle, state: State<AppState>) -> SaveTargets
     SaveTargetsResult { ok: true, targets: crate::targets::default_targets() }
 }
 
+// ─────────── Готовые наборы для игр ───────────
+
+#[tauri::command(async)]
+pub fn get_presets(state: State<AppState>) -> Vec<crate::presets::PresetState> {
+    let Some(root) = root_of(&state) else { return Vec::new() };
+    crate::presets::ALL.iter().map(|p| crate::presets::state(&root, p)).collect()
+}
+
+/// Включает набор: имена, сети, игровой фильтр — и цель для тестов, чтобы
+/// самолечение видело, жива ли игра, а подбор учитывал её наравне с Discord.
+#[tauri::command(async)]
+pub fn apply_preset(app: AppHandle, state: State<AppState>, id: String) -> SimpleResult {
+    let Some(root) = root_of(&state) else { return err("Сначала загрузи релиз zapret.") };
+    let Some(p) = crate::presets::find(&id) else { return err("Нет такого набора.") };
+    if let Err(e) = crate::presets::apply(&root, p) {
+        return err(e);
+    }
+    {
+        let mut st = state.persisted.lock().unwrap();
+        let mut t = st.game_targets.clone().unwrap_or_else(crate::targets::default_targets);
+        if !t.iter().any(|x| x.host.eq_ignore_ascii_case(p.target_host)) {
+            t.push(crate::targets::Target { name: p.name.into(), host: p.target_host.into(), port: 443 });
+        }
+        st.game_targets = Some(t);
+    }
+    save_state(&app, &state);
+    ok()
+}
+
+#[tauri::command(async)]
+pub fn remove_preset(app: AppHandle, state: State<AppState>, id: String) -> SimpleResult {
+    let Some(root) = root_of(&state) else { return err("Сначала загрузи релиз zapret.") };
+    let Some(p) = crate::presets::find(&id) else { return err("Нет такого набора.") };
+    if let Err(e) = crate::presets::remove(&root, p) {
+        return err(e);
+    }
+    {
+        let mut st = state.persisted.lock().unwrap();
+        if let Some(t) = st.game_targets.as_mut() {
+            t.retain(|x| !x.host.eq_ignore_ascii_case(p.target_host));
+        }
+    }
+    save_state(&app, &state);
+    ok()
+}
+
+/// Игровые серверы набора — напрямую («не трогать») или через обход.
+#[tauri::command(async)]
+pub fn preset_skip_servers(state: State<AppState>, id: String, skip: bool) -> SimpleResult {
+    let Some(root) = root_of(&state) else { return err("Сначала загрузи релиз zapret.") };
+    let Some(p) = crate::presets::find(&id) else { return err("Нет такого набора.") };
+    match crate::presets::set_skip(&root, p, skip) {
+        Ok(()) => ok(),
+        Err(e) => err(e),
+    }
+}
+
 // ─────────── Тесты стратегий ───────────
 
 #[derive(Debug, Serialize)]

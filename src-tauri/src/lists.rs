@@ -312,6 +312,10 @@ pub struct Inputs<'a> {
     pub running: bool,
     pub reach_ok: Option<bool>,
     pub path: Option<PathVerdict>,
+    /// Имя не разрешилось в адрес. Для самолечения это тот же «блок по
+    /// адресу», но человеку нужно сказать другое: у голого домена вроде
+    /// rbxcdn.com адреса может не быть вовсе — всё живёт на поддоменах.
+    pub dns: bool,
 }
 
 /// Вывод, совет и какую кнопку показать: (вывод, совет, «добавить в обход»).
@@ -324,6 +328,14 @@ pub fn decide(i: &Inputs) -> (String, String, bool) {
                 i.excluded_by.join(", ")
             ),
             false,
+        );
+    }
+    if i.dns && i.reach_ok != Some(true) {
+        return (
+            "У этого имени нет адреса".into(),
+            "DNS не знает его адреса. Так бывает у домена, где всё живёт на поддоменах:              проверь адрес целиком, из ссылки. Это не блокировка — обход тут ничего не              меняет. Добавить в обход всё равно можно: правило накроет и поддомены."
+                .into(),
+            !i.covered,
         );
     }
     if !i.covered {
@@ -482,6 +494,7 @@ pub fn check(root: &Path, active: Option<&str>, running: bool, input: &str) -> S
         running,
         reach_ok: reach.as_ref().map(|r| r.ok),
         path: reach.as_ref().map(|r| r.verdict),
+        dns: reach.as_ref().is_some_and(|r| r.code == crate::probe::FailureCode::Dns),
     });
     SiteCheck {
         ok: true,
@@ -534,6 +547,24 @@ pub fn unexclude(root: &Path, input: &str) -> Result<String, String> {
     exc.retain(|e| !host_matches(&e.to_lowercase(), &host));
     crate::maintenance::save_custom_lists(root, &cur.include, &exc.join("\n"))?;
     Ok(host)
+}
+
+/// Убирает сайт из твоего «обходить». Ровно эту запись — поддомены,
+/// добавленные отдельно, остаются: их добавлял ты, а не набор.
+pub fn forget(root: &Path, input: &str) -> Result<String, String> {
+    let host = site_host(input)?;
+    let cur = crate::maintenance::get_custom_lists(root);
+    let mut inc = without_placeholders(&cur.include);
+    inc.retain(|e| !e.eq_ignore_ascii_case(&host));
+    crate::maintenance::save_custom_lists(root, &inc.join("
+"), &cur.exclude)?;
+    Ok(host)
+}
+
+/// Есть ли сайт в твоём «обходить» ровно такой записью.
+pub fn in_user_include(root: &Path, host: &str) -> bool {
+    let cur = crate::maintenance::get_custom_lists(root);
+    without_placeholders(&cur.include).iter().any(|e| e.eq_ignore_ascii_case(host))
 }
 
 #[cfg(test)]
@@ -637,7 +668,7 @@ mod unit_tests {
     #[test]
     fn выводы() {
         let none: Vec<String> = Vec::new();
-        let base = |covered, running, reach_ok, path| Inputs { excluded_by: &none, covered, running, reach_ok, path };
+        let base = |covered, running, reach_ok, path| Inputs { excluded_by: &none, covered, running, reach_ok, path, dns: false };
         // Не в списках и не открывается — предложить добавить.
         let (v, _, add) = decide(&base(false, true, Some(false), Some(PathVerdict::Sni)));
         assert!(v.contains("не трогает") && add);
@@ -651,8 +682,15 @@ mod unit_tests {
         assert!(decide(&base(true, false, Some(false), None)).0.contains("выключен"));
         // В «не трогать» — главное это.
         let ex = vec!["Не трогать: из релиза".to_string()];
-        let i = Inputs { excluded_by: &ex, covered: true, running: true, reach_ok: Some(false), path: None };
+        let i = Inputs { excluded_by: &ex, covered: true, running: true, reach_ok: Some(false), path: None, dns: false };
         assert!(decide(&i).1.contains("Не трогать: из релиза"));
+        // Имя без адреса (голый rbxcdn.com) — не «блок по адресу», а DNS.
+        // Добавить всё равно можно: правило накроет поддомены.
+        let i = Inputs { excluded_by: &none, covered: false, running: true, reach_ok: Some(false), path: Some(PathVerdict::Ip), dns: true };
+        let (v, a, add) = decide(&i);
+        assert!(v.contains("нет адреса") && a.contains("поддомен") && add, "{v} / {a}");
+        let i = Inputs { covered: true, ..i };
+        assert!(!decide(&i).2, "уже под обходом — добавлять нечего");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+const MOCK_PRESET = { id: 'roblox', name: 'Roblox', applied: false, skip: false, domains: 6, nets: 6 };
 const MOCK_HISTORY = [
   { version: '1.4.3', date: '2026-09-18', summary: ['FAKE TLS AUTO снова запускается из Klutz — если он у тебя падал с «winws.exe не запустился», попробуй ещё раз.', 'Простой и продвинутый режим теперь включают один и тот же лучший вариант — тот, с которым Discord действительно открывается.', 'Установщик заговорил по-русски и получил фирменный вид.'] },
   { version: '1.4.2', date: '2026-09-18', summary: ['Новый раздел «Списки»: видно, что обход трогает, а что нет. «Проверить сайт» подскажет, почему сайт не открывается, и добавит его в обход одной кнопкой.', 'Обновления больше не выключают автозапуск и «Держать обход включённым», а скачанный установщик сверяется по контрольной сумме.'] },
@@ -388,6 +389,10 @@ const MOCK_HISTORY = [
     }),
     getWhatsNew: async () => MOCK_HISTORY.slice(0, 2),
     getVersionHistory: async () => MOCK_HISTORY,
+    getPresets: async () => [{ ...MOCK_PRESET }],
+    applyPreset: async () => { MOCK_PRESET.applied = true; MOCK_PRESET.skip = false; return { ok: true }; },
+    removePreset: async () => { MOCK_PRESET.applied = false; MOCK_PRESET.skip = false; return { ok: true }; },
+    presetSkipServers: async (id, skip) => { MOCK_PRESET.skip = skip; return { ok: true }; },
     diagnoseDiscord: async () => ({
       verdict: 'Сеть в порядке, а Discord зависает',
       advice: 'Всё, что Discord качает по обычному HTTPS, через обход проходит, — а сам он висит. Похоже на QUIC: приложение Discord ходит по нему, а тесты его не проверяют. Включи «Discord без QUIC» и перезапусти Discord полностью.',

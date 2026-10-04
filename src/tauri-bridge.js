@@ -170,6 +170,10 @@
     reconNetwork: () => invoke('recon_network'),
     getWhatsNew: (since) => invoke('get_whats_new', { since: since || null }),
     getVersionHistory: () => invoke('get_version_history'),
+    getPresets: () => invoke('get_presets'),
+    applyPreset: (id) => invoke('apply_preset', { id }),
+    removePreset: (id) => invoke('remove_preset', { id }),
+    presetSkipServers: (id, skip) => invoke('preset_skip_servers', { id, skip }),
     trialLatestRelease: () => invoke('trial_latest_release'),
     developerReport: () => invoke('developer_report'),
     // Отказ приходит отказом промиса со строкой ошибки.

@@ -24,6 +24,7 @@ mod lists;
 mod maintenance;
 mod monitor;
 mod notify;
+mod presets;
 mod probe;
 mod quic;
 mod recon;
@@ -155,6 +156,10 @@ pub fn run() {
             commands::get_default_game_targets,
             commands::save_game_targets,
             commands::reset_game_targets,
+            commands::get_presets,
+            commands::apply_preset,
+            commands::remove_preset,
+            commands::preset_skip_servers,
             bg::run_tests,
             commands::get_last_test_results,
             commands::stop_tests,

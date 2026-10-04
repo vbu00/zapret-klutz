@@ -822,6 +822,32 @@ pub fn save_ips_to(
     Ok(поштучно)
 }
 
+/// Готовые сети известного оператора — без сбора и без справочника.
+///
+/// Для игр, чьи сети известны заранее (готовые наборы, `presets.rs`): ждать
+/// матча и ловить адрес незачем. Группа ложится туда же, куда кладёт сбор,
+/// и убирается теми же кнопками. Из противоположного списка эти сети
+/// уходят — по той же причине, что и в `save_ips_to`.
+pub fn put_group(
+    root: &std::path::Path,
+    target: Target,
+    asn: &str,
+    name: &str,
+    nets: &[String],
+) -> Result<(), String> {
+    let list = root.join("lists").join(target.file());
+    let existing = std::fs::read_to_string(&list).unwrap_or_default();
+    let (mut groups, skipped) = parse_groups(&existing);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    добавить_группу(&mut groups, asn.to_string(), name.to_string(), now, nets.to_vec());
+    std::fs::write(&list, merge_groups(&existing, &groups, &skipped)).map_err(|e| e.to_string())?;
+    remove_from(root, target.opposite(), nets)?;
+    Ok(())
+}
+
 /// Совместимость с прежними вызовами: по умолчанию — в обход.
 pub fn save_ips(root: &std::path::Path, addrs: &[String]) -> Result<Vec<String>, String> {
     save_ips_to(root, Target::Bypass, addrs)

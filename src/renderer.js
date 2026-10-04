@@ -1354,9 +1354,17 @@ const PATH_LABEL = {
   unknown: 'Не измерено',
 };
 
+// Самолечению «имя не находится» и блок по адресу — одно и то же: стратегией
+// не лечится. Человеку — нет: у голого домена вроде rbxcdn.com адреса может
+// не быть вовсе, и «Блок по адресу» на нём было неправдой.
+function pathLabel(t) {
+  if (t.code === 'dns') return 'Имя не найдено';
+  return PATH_LABEL[t.verdict] || 'Нет связи';
+}
+
 function verdict(t) {
   if (t.pending) return { cls: 'idle', text: '…' };
-  if (!t.ok) return { cls: 'bad', text: PATH_LABEL[t.verdict] || 'Нет связи' };
+  if (!t.ok) return { cls: 'bad', text: pathLabel(t) };
   // Пинг теперь честный — одно TCP-рукопожатие. Прежние 500 мс были порогом
   // для всего запроса целиком; для пинга 300 — уже заметно медленно.
   if (t.ms >= 300) return { cls: 'warn', text: 'Медленно' };
@@ -3343,7 +3351,7 @@ function renderSiteCheck(r) {
   );
   if (r.reach) {
     // Коротко — вердикт; подробное объяснение повторяло его же словами, оно в подсказке.
-    const now = r.reach.ok ? `открывается · ${r.reach.ms} мс` : PATH_LABEL[r.reach.verdict] || 'не отвечает';
+    const now = r.reach.ok ? `открывается · ${r.reach.ms} мс` : pathLabel(r.reach);
     rows.push(reconRow(r.reach.ok, 'Сейчас', now));
   }
   $('siteRows').innerHTML = rows.join('');
@@ -3700,7 +3708,81 @@ function renderGameSkipped(skipped) {
         `<span class="game-skip-text">Пропущен адрес <span class="game-skip-addr">${esc(s.addr)}</span> — облако ${esc(кто)}, у него ${s.prefixes} ${plural(s.prefixes, 'сеть', 'сети', 'сетей')}. Прежняя версия облачные адреса не брала — следующий сбор положит такой сервер поштучно.${хвост}</span>`;
 }
 
+// ─────────── Готовые наборы ───────────
+//
+// Игры, чья сеть известна заранее: имена — в обход, серверы — в список
+// адресов, игровой фильтр — включить. Сбор посреди матча для них не нужен.
+
+const PRESET_DESC = {
+  off: 'Добавит сайты игры в обход, её серверы — в список адресов и включит игровой фильтр. Матч ловить не нужно.',
+  on: 'Сайт, вход и сам матч идут через обход. Если в игре начнутся лаги или вылеты — переключи матч на «напрямую».',
+  skip: 'Сайт и вход идут через обход, а матч — напрямую. Так и надо, если провайдер режет только сайт.',
+};
+
+async function loadPresets() {
+  const list = await callSafe(window.zapret.getPresets());
+  const card = $('presetsCard');
+  if (!Array.isArray(list) || !list.length) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+  $('presetsList').innerHTML = list
+    .map((p) => {
+      const kind = !p.applied ? 'off' : p.skip ? 'skip' : 'on';
+      const id = esc(p.id);
+      const ctl =
+        kind === 'off'
+          ? `<button class="btn primary sm" data-preset-apply="${id}">Включить</button>`
+          : `<span class="srow-val">${kind === 'skip' ? 'матч напрямую' : 'включён'}</span>` +
+            `<button class="btn ghost xs" data-preset-skip="${id}" data-skip="${kind === 'skip' ? '0' : '1'}">` +
+            `${kind === 'skip' ? 'Матч через обход' : 'Матч напрямую'}</button>` +
+            `<button class="btn ghost xs" data-preset-remove="${id}">Убрать</button>`;
+      return `
+      <div class="srow">
+        <div class="srow-text">
+          <div class="srow-title">${esc(p.name)}</div>
+          <div class="srow-desc">${esc(PRESET_DESC[kind])}</div>
+        </div>
+        <div class="srow-ctl">${ctl}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+$('presetsList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-preset-apply], [data-preset-skip], [data-preset-remove]');
+  if (!btn || btn.disabled) return;
+  const name = btn.closest('.srow').querySelector('.srow-title').textContent;
+  btn.disabled = true;
+  let res;
+  let title;
+  let body;
+  if (btn.dataset.presetApply) {
+    res = await callSafe(window.zapret.applyPreset(btn.dataset.presetApply));
+    title = `${name}: набор включён`;
+    body = 'Сайты — в обходе, серверы — в списке адресов, игровой фильтр включён. Цель добавлена в тесты.';
+  } else if (btn.dataset.presetSkip) {
+    const skip = btn.dataset.skip === '1';
+    res = await callSafe(window.zapret.presetSkipServers(btn.dataset.presetSkip, skip));
+    title = skip ? `${name}: матч напрямую` : `${name}: матч через обход`;
+    body = skip ? 'Сайт и вход остаются в обходе.' : '';
+  } else {
+    res = await callSafe(window.zapret.removePreset(btn.dataset.presetRemove));
+    title = `${name}: набор убран`;
+    body = 'Игровой фильтр оставлен: им могут пользоваться другие игры.';
+  }
+  btn.disabled = false;
+  if (res && res.ok === false) {
+    showToast(res.error || 'Не получилось', 'error');
+    return;
+  }
+  toastWithRestart(title, body);
+  loadGames();
+});
+
 async function loadGames() {
+    loadPresets();
     const s = await window.zapret.getGameScan();
     gameState = s;
     renderGameFilterNote(s.gameFilter, $('gameFilterDesc2'));
