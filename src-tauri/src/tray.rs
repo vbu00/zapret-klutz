@@ -270,8 +270,16 @@ fn open_popup(app: &AppHandle, rect: tauri::Rect) {
     let size = rect.size.to_physical::<f64>(scale);
     *ANCHOR.lock().unwrap() = Some((pos.x, pos.y, size.width, size.height));
 
-    if app.get_webview_window(POPUP).is_some() {
-        // Страница перерисуется и сама попросит показать окно (tray_menu_ready).
+    if let Some(w) = app.get_webview_window(POPUP) {
+        // Спрятанное меню держит WebView с приостановленной отрисовкой:
+        // requestAnimationFrame в нём не стреляет, страница не может померить
+        // себя и не зовёт tray_menu_ready — меню осталось бы скрытым.
+        // Сначала будим отрисовку, потом просим страницу перерисоваться.
+        if !w.is_visible().unwrap_or(false) {
+            set_rendering(&w, true);
+            let _ = w.show();
+        }
+        // Страница перерисуется и сама выставит размер и позицию (tray_menu_ready).
         let _ = app.emit_to(POPUP, "tray-menu-open", ());
         return;
     }
