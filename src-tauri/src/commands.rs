@@ -307,6 +307,8 @@ pub fn run_config(app: AppHandle, state: State<AppState>, file_name: String) -> 
         return RunConfigResult { ok: false, error: Some(e), live_logs: false };
     }
 
+    // Установка службы тоже берёт этот замок. Проверяем конфликт внутри.
+    let _apply = crate::monitor::APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // Установленная служба zapret держит свой winws.exe — прямой запуск
     // поверх неё конфликтует, поэтому просим сначала снять службу.
     if crate::service::service_conflict() {
@@ -316,12 +318,6 @@ pub fn run_config(app: AppHandle, state: State<AppState>, file_name: String) -> 
             live_logs: false,
         };
     }
-
-    // Тот же замок, что у самолечения и трея (monitor::apply_config). Без
-    // него «Включить» в момент, когда самолечение переключало стратегию,
-    // давало два запуска winws вперемешку: работал один конфиг, а Klutz
-    // считал включённым другой.
-    let _apply = crate::monitor::APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let live_logs = match winws::spawn_winws(&app, &root, &file_name) {
         Ok(v) => v,
@@ -1011,6 +1007,7 @@ pub fn safe_name(name: &str) -> bool {
 
 #[tauri::command(async)]
 pub fn install_service(app: AppHandle, state: State<AppState>, file_name: String) -> SimpleResult {
+    let _guard = crate::monitor::APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = match root_of(&state) {
         Some(r) => r,
         None => return err("Сначала загрузи релиз zapret."),
@@ -1018,9 +1015,21 @@ pub fn install_service(app: AppHandle, state: State<AppState>, file_name: String
     if let Err(e) = checked_config(&root, &file_name) {
         return err(e);
     }
-    winws::kill_winws(&app);
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    match crate::service::install_service(&root, &file_name) {
+    let (prev_config, installed_as_service) = {
+        let p = state.persisted.lock().unwrap();
+        (p.active_config.clone(), p.installed_as_service)
+    };
+    // Если до установки работал прямой winws, при неудаче его можно вернуть.
+    let prev_direct = prev_config.filter(|_| {
+        !installed_as_service && !crate::service::service_conflict() && winws::is_winws_running()
+    });
+    let killed = std::cell::Cell::new(false);
+    let before_start = || {
+        killed.set(true);
+        winws::kill_winws(&app);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    };
+    match crate::service::install_service(&root, &file_name, installed_as_service, before_start) {
         Ok(()) => {
             {
                 let mut p = state.persisted.lock().unwrap();
@@ -1032,12 +1041,63 @@ pub fn install_service(app: AppHandle, state: State<AppState>, file_name: String
             crate::tray::refresh(&app);
             ok()
         }
-        Err(e) => err(e),
+        Err(e) => {
+            // Служба не создалась и winws мы не трогали — рабочий обход
+            // продолжает крутиться как ни в чём не бывало, состояние не трогаем.
+            if !killed.get() {
+                return err(e);
+            }
+            if let Some(prev) = prev_direct {
+                let restored = !crate::service::service_conflict()
+                    && winws::spawn_winws(&app, &root, &prev).is_ok();
+                if restored {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if winws::is_winws_running() {
+                        {
+                            let mut p = state.persisted.lock().unwrap();
+                            p.active_config = Some(prev);
+                            p.installed_as_service = false;
+                            p.started_at = Some(now_ms());
+                        }
+                        save_state(&app, &state);
+                        crate::tray::refresh(&app);
+                        return err(format!(
+                            "Установка службы не удалась: {e}. Обход вернулся к прежнему прямому запуску."
+                        ));
+                    }
+                }
+                {
+                    let mut p = state.persisted.lock().unwrap();
+                    p.active_config = None;
+                    p.installed_as_service = false;
+                    p.started_at = None;
+                }
+                save_state(&app, &state);
+                crate::tray::refresh(&app);
+                return err(format!(
+                    "Установка службы не удалась: {e}. Вернуть прежний прямой запуск «{}» \
+                     тоже не вышло — обход сейчас не работает, попробуй включить конфиг заново.",
+                    prev.trim_end_matches(".bat")
+                ));
+            }
+            if !crate::service::service_conflict() {
+                {
+                    let mut p = state.persisted.lock().unwrap();
+                    p.active_config = None;
+                    p.installed_as_service = false;
+                    p.started_at = None;
+                }
+                save_state(&app, &state);
+                crate::tray::refresh(&app);
+            }
+            err(e)
+        }
     }
 }
 
 #[tauri::command(async)]
 pub fn remove_service(app: AppHandle, state: State<AppState>) -> SimpleResult {
+    let _guard = crate::monitor::APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     winws::kill_winws(&app);
     crate::service::remove_service();
     {

@@ -1,222 +1,286 @@
-use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::sys;
 
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
+const SERVICE: &str = "zapret";
+const STRATEGY_VALUE: &str = "zapret-discord-youtube";
+const SERVICE_KEY: &str = r"SYSTEM\CurrentControlSet\Services\zapret";
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
 
-const ADMIN_ANCHOR: &str = r#"if "%1"=="admin" ("#;
-
-/// Дописывает в service.bat релиза тихую точку входа `install_auto <файл>`,
-/// переиспользуя его же логику создания службы. Идемпотентно и привязано к
-/// якорям, чтобы переживать смену версий zapret без ручной правки под каждую.
-pub fn patch_service_bat(root: &Path) -> Result<(), String> {
-    let svc_path = root.join("service.bat");
-    let text = fs::read_to_string(&svc_path).map_err(|_| "в релизе нет service.bat".to_string())?;
-    match build_patched(&text)? {
-        // Уже пропатчен — писать нечего.
-        None => Ok(()),
-        Some(patched) => fs::write(&svc_path, patched).map_err(|e| e.to_string()),
-    }
-}
-
-/// Собирает пропатченный текст, ничего не записывая. `None` — патч уже на
-/// месте. Вынесено отдельно, чтобы `can_install_service` могла ответить, не
-/// трогая чужой файл.
-fn build_patched(original: &str) -> Result<Option<String>, String> {
-    let mut text = original.to_string();
-    if text.contains("install_auto") {
-        return Ok(None);
-    }
-    if !text.contains(ADMIN_ANCHOR) {
-        return Err("не найден якорь admin в service.bat".into());
-    }
-
-    let install_auto_block = format!(
-        r#"if /i "%~1"=="install_auto" (
-    setlocal EnableDelayedExpansion
-    set "BIN_PATH=%~dp0bin\"
-    set "LISTS_PATH=%~dp0lists\"
-    set "selectedFile=%~2"
-    call :game_switch_status
-    if not exist "%~dp0!selectedFile!" (
-        echo [ERROR] Config file not found: !selectedFile!
-        endlocal
-        exit /b 1
-    )
-    call :install_selected_file
-    endlocal
-    exit /b 0
-)
-
-{ADMIN_ANCHOR}"#
-    );
-    text = text.replacen(ADMIN_ANCHOR, &install_auto_block, 1);
-
-    let choose_anchor = "set \"selectedFile=!file%choice%!\"\r\nif not defined selectedFile (\r\n    echo Invalid choice, exiting...\r\n    pause\r\n    goto menu\r\n)\r\n\r\n:: Args that should be followed by value";
-    let choose_anchor_lf = choose_anchor.replace("\r\n", "\n");
-    let (anchor2, nl) = if text.contains(choose_anchor) {
-        (choose_anchor.to_string(), "\r\n")
-    } else if text.contains(&choose_anchor_lf) {
-        (choose_anchor_lf.clone(), "\n")
-    } else {
-        return Err("не найден якорь выбора конфига в service.bat".into());
-    };
-
-    let replacement2 = format!(
-        "set \"selectedFile=!file%choice%!\"{nl}if not defined selectedFile ({nl}    echo Invalid choice, exiting...{nl}    pause{nl}    goto menu{nl}){nl}{nl}call :install_selected_file{nl}{nl}pause{nl}goto menu{nl}{nl}{nl}:: INSTALL SELECTED FILE (shared by interactive menu and install_auto) ===={nl}:install_selected_file{nl}:: Args that should be followed by value"
-    );
-    text = text.replacen(&anchor2, &replacement2, 1);
-
-    let end_anchor = format!(
-        "sc start %SRVCNAME%{nl}for %%F in (\"!file%choice%!\") do ({nl}    set \"filename=%%~nF\"{nl}){nl}reg add \"HKLM\\System\\CurrentControlSet\\Services\\zapret\" /v zapret-discord-youtube /t REG_SZ /d \"!filename!\" /f{nl}{nl}pause{nl}goto menu"
-    );
-    if !text.contains(&end_anchor) {
-        return Err("не найден финальный якорь в service.bat".into());
-    }
-    let end_replacement = format!(
-        "sc start %SRVCNAME%{nl}for %%F in (\"!selectedFile!\") do ({nl}    set \"filename=%%~nF\"{nl}){nl}reg add \"HKLM\\System\\CurrentControlSet\\Services\\zapret\" /v zapret-discord-youtube /t REG_SZ /d \"!filename!\" /f{nl}{nl}exit /b"
-    );
-    text = text.replacen(&end_anchor, &end_replacement, 1);
-    Ok(Some(text))
-}
-
-/// Только чтение. Раньше здесь стояло `patch_service_bat(root).is_ok()` —
-/// «проверяем попыткой», — и простое открытие папки релиза молча
-/// переписывало пользовательский service.bat. Патч ставится теперь лишь при
-/// настоящей установке службы.
 pub fn can_install_service(root: &Path) -> bool {
-    fs::read_to_string(root.join("service.bat"))
-        .ok()
-        .map(|t| build_patched(&t).is_ok())
-        .unwrap_or(false)
+    root.join("bin").join("winws.exe").is_file()
+        && crate::release::list_configs(root)
+            .iter()
+            .any(|name| crate::winws::extract_winws_args(root, name).is_some())
 }
 
-pub fn install_service(root: &Path, file_name: &str) -> Result<(), String> {
-    // Служба поднимает winws с теми же аргументами — списки нужны и ей.
-    crate::maintenance::ensure_user_lists(root);
-    patch_service_bat(root)
-        .map_err(|e| format!("Автоустановка недоступна для этой версии service.bat: {e}"))?;
+// ImagePath contains a Windows command line, with quotes interpreted again by
+// the service process. Quote the entire argv entry and double backslashes
+// before a literal quote or the closing quote.
+fn quote_argument(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for ch in value.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        let count = if ch == '"' {
+            backslashes * 2 + 1
+        } else {
+            backslashes
+        };
+        quoted.extend(std::iter::repeat('\\').take(count));
+        quoted.push(ch);
+        backslashes = 0;
+    }
+    quoted.extend(std::iter::repeat('\\').take(backslashes * 2));
+    quoted.push('"');
+    quoted
+}
 
-    #[allow(unused_mut)]
-    let mut cmd = Command::new(sys::system_exe("cmd.exe"));
-    // Одним закавыченным токеном, как в запасном пути запуска winws: cmd
-    // разбирает свою строку заново, и опираться только на checked_config —
-    // это один рубеж обороны вместо двух.
-    cmd.raw_arg(format!("/c service.bat install_auto \"{file_name}\""))
-        .current_dir(root);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(sys::CREATE_NO_WINDOW);
+fn image_path(exe: &str, args: &[String]) -> String {
+    std::iter::once(exe)
+        .chain(args.iter().map(String::as_str))
+        .map(quote_argument)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
-    let out = cmd.output().map_err(|e| e.to_string())?;
-    if out.status.success() {
+fn prepare(root: &Path, file_name: &str) -> Result<String, String> {
+    let root = std::path::absolute(root).map_err(|e| e.to_string())?;
+    let exe = root.join("bin").join("winws.exe");
+    if !exe.is_file() {
+        return Err("В релизе нет bin\\winws.exe.".into());
+    }
+    let args = crate::winws::extract_winws_args(&root, file_name)
+        .ok_or_else(|| format!("Не удалось прочитать аргументы стратегии «{file_name}»."))?;
+    let image = image_path(&exe.to_string_lossy(), &args);
+    if image.contains('\0') || image.encode_utf16().count() >= 32_767 {
+        return Err("Недопустимая или слишком длинная командная строка службы.".into());
+    }
+    crate::maintenance::ensure_user_lists(&root);
+    Ok(image)
+}
+
+fn sc(args: &[&str]) -> Result<(), String> {
+    let (output, success) = sys::run_timeout("sc", args, CONTROL_TIMEOUT);
+    if success {
         Ok(())
     } else {
-        let msg = format!(
-            "{}{}",
-            sys::decode_console(&out.stderr),
-            sys::decode_console(&out.stdout)
-        );
-        Err(if msg.trim().is_empty() { "не удалось установить службу".into() } else { msg })
+        Err(format!(
+            "Не удалось выполнить {} для службы «zapret». {}",
+            args[0],
+            output.trim()
+        ))
     }
 }
 
-/// Снимает службу zapret и останавливает драйвер WinDivert — загруженным он
-/// мешает следующему запуску.
-///
-/// Раньше здесь был ещё `sc delete` по WinDivert и WinDivert14. Драйвер
-/// общий: на нём работает не только zapret, и снятие службы Klutz ломало
-/// чужие инструменты. Остановки достаточно — при следующем запуске zapret
-/// поднимет драйвер сам.
-pub fn remove_service() {
-    sys::run("net", &["stop", "zapret"]);
-    // sc delete на службе в STOP_PENDING оставляет её помеченной к удалению
-    // до перезагрузки, и следующая установка спотыкается об неё.
-    for _ in 0..40 {
-        match sys::svc_query("zapret").state.as_deref() {
-            Some("STOPPED") | None => break,
-            _ => std::thread::sleep(std::time::Duration::from_millis(250)),
+fn wait_for_state(expected: &str) -> Result<(), String> {
+    let deadline = Instant::now() + CONTROL_TIMEOUT;
+    loop {
+        let state = sys::svc_query(SERVICE);
+        if state.state.as_deref() == Some(expected) {
+            return Ok(());
+        }
+        if !state.exists || Instant::now() >= deadline {
+            return Err(format!(
+                "Служба «zapret» не перешла в состояние {expected} ({}).",
+                state.state.as_deref().unwrap_or("не найдена")
+            ));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn stop_service() -> Result<(), String> {
+    let current = sys::svc_query(SERVICE);
+    match current.state.as_deref() {
+        None | Some("STOPPED") => Ok(()),
+        Some("STOP_PENDING") => wait_for_state("STOPPED"),
+        _ => {
+            if let Err(error) = sc(&["stop", SERVICE]) {
+                let state = sys::svc_query(SERVICE);
+                if !matches!(state.state.as_deref(), Some("STOPPED" | "STOP_PENDING")) {
+                    return Err(error);
+                }
+            }
+            wait_for_state("STOPPED")
         }
     }
-    sys::run("sc", &["delete", "zapret"]);
+}
+
+fn start_service() -> Result<(), String> {
+    sc(&["start", SERVICE])?;
+    thread::sleep(Duration::from_millis(300));
+    wait_for_state("RUNNING")
+}
+
+#[cfg(windows)]
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn read_image_path() -> Result<String, String> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
+
+    let key = wide(SERVICE_KEY);
+    let name = wide("ImagePath");
+    let flags = RRF_NOEXPAND | RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+    let mut bytes = 0;
+    // QueryServiceConfigW has an 8 KiB output limit; ImagePath can exceed it.
+    let result = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), flags, null_mut(), null_mut(), &mut bytes)
+    };
+    if result != 0 {
+        return Err(format!("Не удалось прочитать ImagePath службы ({result})."));
+    }
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    let result = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), flags, null_mut(), buf.as_mut_ptr().cast(), &mut bytes)
+    };
+    if result != 0 {
+        return Err(format!("Не удалось прочитать ImagePath службы ({result})."));
+    }
+    let end = buf.iter().position(|&ch| ch == 0).unwrap_or(buf.len());
+    String::from_utf16(&buf[..end]).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn write_strategy(file_name: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
+
+    let strategy = Path::new(file_name).file_stem().ok_or("Нет имени стратегии.")?;
+    let key = wide(SERVICE_KEY);
+    let name = wide(STRATEGY_VALUE);
+    let value = wide(&strategy.to_string_lossy());
+    let result = unsafe {
+        RegSetKeyValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            value.as_ptr().cast(),
+            (value.len() * 2) as u32,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(format!("Не удалось сохранить стратегию службы ({result})."))
+    }
+}
+
+#[cfg(not(windows))]
+fn read_image_path() -> Result<String, String> {
+    Err("Служба zapret доступна только в Windows.".into())
+}
+
+#[cfg(not(windows))]
+fn write_strategy(_: &str) -> Result<(), String> {
+    Err("Служба zapret доступна только в Windows.".into())
+}
+
+fn verify_image_path(expected: &str) -> Result<(), String> {
+    if read_image_path()? == expected {
+        Ok(())
+    } else {
+        Err("Windows сохранила неполную командную строку службы «zapret».".into())
+    }
+}
+
+fn with_cleanup(error: String, cleanup: Result<(), String>) -> String {
+    match cleanup {
+        Ok(()) => error,
+        Err(cleanup_error) => format!("{error} Не удалось выполнить откат: {cleanup_error}"),
+    }
+}
+
+pub fn install_service(
+    root: &Path,
+    file_name: &str,
+    replace_existing: bool,
+    before_start: impl FnOnce(),
+) -> Result<(), String> {
+    let previous = sys::svc_query(SERVICE);
+    if previous.exists && !replace_existing {
+        return Err("Служба Windows «zapret» уже установлена.".into());
+    }
+    let image = prepare(root, file_name)?;
+    if previous.exists {
+        let old_image = read_image_path()?;
+        stop_service()?;
+        let changed = sc(&["config", SERVICE, "binPath=", &image])
+            .and_then(|()| verify_image_path(&image))
+            .and_then(|()| start_service())
+            .and_then(|()| write_strategy(file_name));
+        if let Err(error) = changed {
+            let rollback = stop_service()
+                .and_then(|()| sc(&["config", SERVICE, "binPath=", &old_image]))
+                .and_then(|()| verify_image_path(&old_image))
+                .and_then(|()| {
+                    if previous.state.as_deref() == Some("STOPPED") {
+                        Ok(())
+                    } else {
+                        start_service()
+                    }
+                });
+            return Err(with_cleanup(error, rollback));
+        }
+    } else {
+        sc(&["create", SERVICE, "binPath=", &image, "start=", "auto"])?;
+        let started = verify_image_path(&image).and_then(|()| {
+            before_start();
+            start_service().and_then(|()| write_strategy(file_name))
+        });
+        if let Err(error) = started {
+            let cleanup = stop_service().and_then(|()| sc(&["delete", SERVICE]));
+            return Err(with_cleanup(error, cleanup));
+        }
+    }
+    Ok(())
+}
+
+// Disable and remove the service. WinDivert is shared with other programs;
+// stopping it is enough to release the active driver for the next launch.
+pub fn remove_service() {
+    let _ = stop_service();
+    let _ = sc(&["delete", SERVICE]);
     crate::winws::stop_winws();
     for name in ["WinDivert", "WinDivert14"] {
         sys::run("net", &["stop", name]);
     }
 }
 
-/// Служба уже стоит — значит прямой запуск winws.exe конфликтовал бы с ней.
 pub fn service_conflict() -> bool {
-    sys::svc_query("zapret").exists
+    sys::svc_query(SERVICE).exists
 }
 
 #[cfg(test)]
 mod unit_tests {
     use super::*;
 
-    /// Минимальный service.bat со всеми тремя якорями (вариант с LF).
-    ///
-    /// Строки собираем списком: обратный слеш в конце строкового литерала
-    /// Rust съедает не только перевод строки, но и отступ следующей, а
-    /// якоря завязаны ровно на четыре пробела перед echo/pause/goto.
-    fn синтетический_bat() -> String {
-        let lines = [
-            "@echo off",
-            ADMIN_ANCHOR,
-            "    echo admin",
-            ")",
-            ":menu",
-            "set \"selectedFile=!file%choice%!\"",
-            "if not defined selectedFile (",
-            "    echo Invalid choice, exiting...",
-            "    pause",
-            "    goto menu",
-            ")",
-            "",
-            ":: Args that should be followed by value",
-            "sc start %SRVCNAME%",
-            "for %%F in (\"!file%choice%!\") do (",
-            "    set \"filename=%%~nF\"",
-            ")",
-            "reg add \"HKLM\\System\\CurrentControlSet\\Services\\zapret\" /v zapret-discord-youtube /t REG_SZ /d \"!filename!\" /f",
-            "",
-            "pause",
-            "goto menu",
-        ];
-        let mut out = lines.join("\n");
-        out.push('\n');
-        out
+    #[test]
+    fn quotes_windows_arguments() {
+        assert_eq!(quote_argument(r"C:\a b\"), r#""C:\a b\\""#);
+        assert_eq!(quote_argument(r#"a"b"#), r#""a\"b""#);
     }
 
     #[test]
-    fn патч_собирается_и_идемпотентен() {
-        let src = синтетический_bat();
-        let patched = build_patched(&src).expect("якоря должны найтись").expect("первый проход патчит");
-        assert!(patched.contains("install_auto"));
-        assert!(patched.contains(":install_selected_file"));
-        // Второй проход по уже пропатченному тексту не делает ничего.
-        assert!(build_patched(&patched).unwrap().is_none());
-    }
-
-    #[test]
-    fn без_якорей_ошибка_а_не_испорченный_файл() {
-        assert!(build_patched("@echo off\r\nexit /b").is_err());
-    }
-
-    #[test]
-    fn проверка_возможности_не_трогает_файл_на_диске() {
-        let dir = std::env::temp_dir().join(format!("klutz-svc-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
-        let path = dir.join("service.bat");
-        fs::write(&path, синтетический_bat()).unwrap();
-        let до = fs::read_to_string(&path).unwrap();
-
-        assert!(can_install_service(&dir), "якоря есть — установка возможна");
-
-        let после = fs::read_to_string(&path).unwrap();
-        assert_eq!(до, после, "проверка обязана быть только чтением");
-        let _ = fs::remove_dir_all(&dir);
+    fn image_path_preserves_all_long_strategy_arguments() {
+        let exe = r"C:\QA long path\bin\winws.exe";
+        let file = format!(r"--hostlist=C:\QA long path\{}\list.txt", "segment\\".repeat(25));
+        let args: Vec<_> = (0..48).flat_map(|_| [file.clone(), "--new".to_string()]).collect();
+        let image = image_path(exe, &args);
+        assert!(image.encode_utf16().count() > 8191);
+        assert_eq!(image.matches(&quote_argument(&file)).count(), 48);
+        assert_eq!(image.matches(r#""--new""#).count(), 48);
+        assert!(image.starts_with(r#""C:\QA long path\bin\winws.exe" "#));
     }
 }

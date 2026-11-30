@@ -430,7 +430,7 @@ pub fn apply_config(app: &AppHandle, name: &str) -> Result<(), String> {
     // Список читается с диска, и что в нём лежит, задаёт чужой архив.
     crate::commands::checked_config(&root, name)?;
     if as_service {
-        crate::service::install_service(&root, name).map_err(|e| e.to_string())?;
+        crate::service::install_service(&root, name, true, || {})?;
     } else {
         if crate::service::service_conflict() {
             return Err("Установлена служба Windows «zapret» — сначала сними её.".into());
