@@ -80,6 +80,11 @@ pub async fn check_component_updates(app: AppHandle) -> c::ComponentUpdates {
 }
 
 #[tauri::command]
+pub async fn install_tgws_update(app: AppHandle) -> c::SimpleResult {
+    blocking(move || c::install_tgws_update(app)).await
+}
+
+#[tauri::command]
 pub async fn clear_discord_cache() -> serde_json::Value {
     blocking(c::clear_discord_cache).await
 }

@@ -190,6 +190,7 @@
     openReleaseFolder: () => invoke('open_release_folder'),
     getVersions: () => invoke('get_versions'),
     checkComponentUpdates: () => invoke('check_component_updates'),
+    installTgwsUpdate: () => invoke('install_tgws_update'),
     checkKlutzUpdate: () => invoke('check_klutz_update'),
     startTgwsproxy: () => invoke('start_tgwsproxy'),
     stopTgwsproxy: () => invoke('stop_tgwsproxy'),

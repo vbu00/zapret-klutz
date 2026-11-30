@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -19,19 +20,14 @@ pub const DEFAULT_DC_IPS: [&str; 2] = ["2:149.154.167.220", "4:149.154.167.220"]
 /// Версия tg-ws-proxy (Flowseal), из которой собран встроенный
 /// TgWsProxyHeadless.exe — `__version__` в proxy/__init__.py снимка из
 /// tools/tgwsproxy-build. Меняется только вместе с пересборкой exe.
-pub const BUNDLED_VERSION: &str = "1.10.2";
+pub const BUNDLED_VERSION: &str = "1.12.0";
 
-/// Последний релиз tg-ws-proxy у Flowseal — чтобы видеть, что встроенный
-/// прокси отстал и Klutz пора пересобрать.
-pub fn latest_upstream() -> Result<String, String> {
-    let text = crate::maintenance::http_get("https://api.github.com/repos/Flowseal/tg-ws-proxy/releases/latest")?;
-    let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|_| "GitHub ответил неожиданным форматом.".to_string())?;
-    v.get("tag_name")
-        .and_then(|t| t.as_str())
-        .map(|t| t.trim_start_matches('v').to_string())
-        .ok_or_else(|| "В ответе GitHub нет версии.".into())
-}
+/// Один замок на весь жизненный цикл прокси: «Включить» из окна или трея
+/// не должно поднять процесс посреди замены бинарника обновлением, а
+/// обновление — остановить прокси, который кто-то прямо сейчас включает.
+/// Публичные start/stop берут его сами; из-под замка вызываются
+/// start_locked/stop_locked.
+pub static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TgSettings {
@@ -126,6 +122,11 @@ pub fn ensure_settings(app: &AppHandle) {
 /// «недоступен». Теперь отталкиваемся от самого klutz.exe.
 pub fn exe_path(app: &AppHandle) -> PathBuf {
     const NAME: &str = "TgWsProxyHeadless.exe";
+    // Обновление, поставленное пользователем, важнее встроенной копии:
+    // встроенная остаётся запасной, пока своей установленной версии нет.
+    if let Some(p) = crate::tgwsupdate::installed_path(app) {
+        return p;
+    }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(dir) = app.path().resource_dir() {
         candidates.push(dir.join("bin").join(NAME));
@@ -222,6 +223,14 @@ pub fn kill_tree(pid: u32) {
 }
 
 pub fn start(app: &AppHandle) -> Result<(), String> {
+    let _lifecycle = LIFECYCLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    start_locked(app)
+}
+
+/// Тело запуска для вызова из-под уже взятого LIFECYCLE_LOCK — так
+/// обновление прокси держит замок на весь цикл «остановить → заменить →
+/// поднять», и публичный start не может вклиниться в середину.
+pub(crate) fn start_locked(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     {
         let mut guard = state.tgws_pid.lock().unwrap();
@@ -343,6 +352,12 @@ fn push_line(app: &AppHandle, line: String) {
 }
 
 pub fn stop(app: &AppHandle) {
+    let _lifecycle = LIFECYCLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_locked(app)
+}
+
+/// Тело остановки для вызова из-под уже взятого LIFECYCLE_LOCK.
+pub(crate) fn stop_locked(app: &AppHandle) {
     let state = app.state::<AppState>();
     let pid = state.tgws_pid.lock().unwrap().take();
     if let Some(pid) = pid {
@@ -358,6 +373,7 @@ pub fn stop(app: &AppHandle) {
 /// «Остановить» потом валит дерево процессов через taskkill /T /F из-под
 /// администратора. Поэтому сверяем имя образа.
 pub fn adopt_existing(app: &AppHandle) {
+    let _lifecycle = LIFECYCLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let state = app.state::<AppState>();
     if state.tgws_pid.lock().unwrap().is_some() {
         return;

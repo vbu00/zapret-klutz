@@ -1,5 +1,4 @@
 import os
-import ssl
 import logging
 import base64
 import struct
@@ -8,6 +7,8 @@ import socket as _socket
 
 from typing import List, Optional, Tuple
 from .config import proxy_config
+from .event_loop import abort_transport
+from .utils import create_ssl_context
 
 log = logging.getLogger('tg-mtproto-proxy')
 
@@ -21,10 +22,10 @@ _st_BBQ4s = struct.Struct('>BBQ4s')
 _st_H = struct.Struct('>H')
 _st_Q = struct.Struct('>Q')
 
-_ssl_ctx = ssl.create_default_context()
-_ssl_ctx.check_hostname = False
-_ssl_ctx.verify_mode = ssl.CERT_NONE
+_XOR_TABLES = tuple(bytes(value ^ key for value in range(256)) for key in range(256))
 
+_ssl_ctx = create_ssl_context()
+_ssl_ctx_fronting = create_ssl_context(check_hostname=False)
 
 class WsHandshakeError(Exception):
     def __init__(self, status_code: int, status_line: str,
@@ -44,9 +45,30 @@ def _xor_mask(data: bytes, mask: bytes) -> bytes:
     if not data:
         return data
     n = len(data)
+    if n >= 512:
+        masked = bytearray(data)
+        for offset in range(4):
+            masked[offset::4] = masked[offset::4].translate(_XOR_TABLES[mask[offset]])
+        return bytes(masked)
     mask_rep = (mask * (n // 4 + 1))[:n]
     return (int.from_bytes(data, 'big') ^
             int.from_bytes(mask_rep, 'big')).to_bytes(n, 'big')
+
+
+async def _wait_close(awaitable, timeout, *, cancel_pending=True):
+    # wait_for() can lose external cancellation when its task finishes at the
+    # same time on Python < 3.12. wait() leaves cancellation with the caller.
+    task = asyncio.ensure_future(awaitable)
+    completion = asyncio.gather(task, return_exceptions=True)
+    try:
+        done, _ = await asyncio.wait((completion,), timeout=timeout)
+        if not done:
+            raise asyncio.TimeoutError()
+        return task.result()
+    finally:
+        if cancel_pending and not task.done():
+            task.cancel()
+            await completion
 
 
 def set_sock_opts(transport, buffer_size):
@@ -76,6 +98,7 @@ class RawWebSocket:
     OP_PONG = 0xA
 
     MAX_MESSAGE_LEN = 16 * 1024 * 1024
+    CLOSE_TIMEOUT = 2.0
 
     def __init__(self, reader: asyncio.StreamReader,
                  writer: asyncio.StreamWriter):
@@ -87,69 +110,93 @@ class RawWebSocket:
     @staticmethod
     async def connect(host: str, domain: str, timeout: float = 10.0,
                       path: str = '/apiws', *,
-                      sni: Optional[str] = None) -> 'RawWebSocket':
+                      sni: Optional[str] = None, secure = True) -> 'RawWebSocket':
+        ssl_context = _ssl_ctx_fronting if sni else _ssl_ctx
+
         if sni is None:
             sni = domain
 
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(host, 443, ssl=_ssl_ctx,
-                                    server_hostname=sni),
-            timeout=min(timeout, 10))
-        
-        set_sock_opts(writer.transport, proxy_config.buffer_size)
-
-        ws_key = base64.b64encode(os.urandom(16)).decode()
-
-        req = (
-            f'GET {path} HTTP/1.1\r\n'
-            f'Host: {domain}\r\n'
-            f'Upgrade: websocket\r\n'
-            f'Connection: Upgrade\r\n'
-            f'Sec-WebSocket-Key: {ws_key}\r\n'
-            f'Sec-WebSocket-Version: 13\r\n'
-            f'Sec-WebSocket-Protocol: binary\r\n'
-            f'\r\n'
-        )
-
-        writer.write(req.encode())
-        await writer.drain()
-
-        response_lines: list[str] = []
+        port = 443 if secure else 80
+        tls_options = {'ssl': ssl_context, 'server_hostname': sni} if secure else {}
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        writer = None
         try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port, **tls_options),
+                timeout=min(timeout, 10),
+            )
+            set_sock_opts(writer.transport, proxy_config.buffer_size)
+
+            ws_key = base64.b64encode(os.urandom(16)).decode()
+
+            req = (
+                f'GET {path} HTTP/1.1\r\n'
+                f'Host: {domain}\r\n'
+                f'Upgrade: websocket\r\n'
+                f'Connection: Upgrade\r\n'
+                f'Sec-WebSocket-Key: {ws_key}\r\n'
+                f'Sec-WebSocket-Version: 13\r\n'
+                f'Sec-WebSocket-Protocol: binary\r\n'
+                f'\r\n'
+            )
+
+            writer.write(req.encode())
+            await asyncio.wait_for(writer.drain(), deadline - loop.time())
+
+            response_lines: list[str] = []
             while True:
-                line = await asyncio.wait_for(reader.readline(),
-                                              timeout=timeout)
+                line = await asyncio.wait_for(reader.readline(), deadline - loop.time())
                 if line in (b'\r\n', b'\n', b''):
                     break
                 response_lines.append(
                     line.decode('utf-8', errors='replace').strip())
-        except asyncio.TimeoutError:
-            writer.close()
+
+            if not response_lines:
+                raise WsHandshakeError(0, 'empty response')
+
+            first_line = response_lines[0]
+            parts = first_line.split(' ', 2)
+            try:
+                status_code = int(parts[1]) if len(parts) >= 2 else 0
+            except ValueError:
+                status_code = 0
+
+            if status_code == 101:
+                return RawWebSocket(reader, writer)
+
+            headers: dict[str, str] = {}
+            for hl in response_lines[1:]:
+                if ':' in hl:
+                    k, v = hl.split(':', 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            raise WsHandshakeError(status_code, first_line, headers,
+                                    location=headers.get('location'))
+        except BaseException as exc:
+            if writer is not None:
+                writer.transport.abort()
+            if isinstance(exc, Exception) and log.isEnabledFor(logging.DEBUG):
+                if writer is not None:
+                    stage = 'ws_upgrade'
+                    local = writer.get_extra_info('sockname')
+                    remote = writer.get_extra_info('peername')
+                else:
+                    stage = 'tcp/tls' if secure else 'tcp'
+                    if isinstance(exc, _socket.gaierror):
+                        stage = 'dns'
+                    local = remote = None
+                log.debug('WS setup failed: host=%s port=%d stage=%s local=%s remote=%s error=%r',
+                          host, port, stage, local, remote, exc)
             raise
 
-        if not response_lines:
-            writer.close()
-            raise WsHandshakeError(0, 'empty response')
-
-        first_line = response_lines[0]
-        parts = first_line.split(' ', 2)
+    async def send_init(self, data: bytes):
         try:
-            status_code = int(parts[1]) if len(parts) >= 2 else 0
-        except ValueError:
-            status_code = 0
-
-        if status_code == 101:
-            return RawWebSocket(reader, writer)
-
-        headers: dict[str, str] = {}
-        for hl in response_lines[1:]:
-            if ':' in hl:
-                k, v = hl.split(':', 1)
-                headers[k.strip().lower()] = v.strip()
-
-        writer.close()
-        raise WsHandshakeError(status_code, first_line, headers,
-                                location=headers.get('location'))
+            await asyncio.wait_for(self.send(data), timeout=10)
+        except BaseException:
+            self._closed = True
+            self.writer.transport.abort()
+            raise
 
     async def send(self, data: bytes):
         if self._closed:
@@ -212,20 +259,29 @@ class RawWebSocket:
         return None
 
     async def close(self):
-        if self._closed:
-            return
-        self._closed = True
         try:
-            self.writer.write(
-                self._build_frame(self.OP_CLOSE, b'', mask=True))
-            await self.writer.drain()
-        except Exception:
-            pass
-        try:
-            self.writer.close()
-            await self.writer.wait_closed()
-        except Exception:
-            pass
+            if not self._closed:
+                self._closed = True
+                try:
+                    self.writer.write(
+                        self._build_frame(self.OP_CLOSE, b'', mask=True))
+                    await _wait_close(self.writer.drain(), self.CLOSE_TIMEOUT)
+                except Exception:
+                    pass
+        finally:
+            try:
+                self.writer.close()
+                await _wait_close(self.writer.wait_closed(), self.CLOSE_TIMEOUT,
+                                  cancel_pending=False)
+            except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+                try:
+                    abort_transport(self.writer.transport)
+                except Exception:
+                    pass
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+            except Exception:
+                pass
 
     _WS_CLOSE_REASONS = {
         1000: 'normal', 1001: 'going_away', 1002: 'protocol_error',

@@ -175,6 +175,28 @@ pub fn download_file(
     sha256: Option<&str>,
     event: &str,
 ) -> Result<(), String> {
+    let app2 = app.clone();
+    let event2 = event.to_string();
+    download_file_with_progress(url, dest, expected_size, sha256, move |pct| {
+        let _ = app2.emit(&event2, pct);
+    })
+}
+
+/// Тестовый стык: дополнительные аргументы curl (например, `--cacert`
+/// локального HTTPS-сервера). Существует только в сборке `cargo test` —
+/// в релизе https и адреса GitHub остаются строгими без всяких оговорок.
+#[cfg(test)]
+pub static TEST_EXTRA_CURL_ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// То же скачивание, но прогресс уходит в колбэк, а не в окно Tauri:
+/// правила те же, а прогнать их можно и без AppHandle.
+pub fn download_file_with_progress(
+    url: &str,
+    dest: &Path,
+    expected_size: u64,
+    sha256: Option<&str>,
+    on_progress: impl Fn(u8) + Send + Sync + 'static,
+) -> Result<(), String> {
     #[allow(unused_mut)]
     let mut cmd = Command::new(sys::system_exe("curl.exe"));
     cmd.args([
@@ -201,17 +223,18 @@ pub fn download_file(
         "User-Agent: klutz",
         "-o",
         &dest.to_string_lossy(),
-        url,
-    ])
-    .stderr(std::process::Stdio::piped());
+    ]);
+    #[cfg(test)]
+    cmd.args(TEST_EXTRA_CURL_ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    cmd.arg(url).stderr(std::process::Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(sys::CREATE_NO_WINDOW);
 
+    let on_progress = std::sync::Arc::new(on_progress);
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     if let Some(stderr) = child.stderr.take() {
         use std::io::Read;
-        let app2 = app.clone();
-        let event2 = event.to_string();
+        let progress = on_progress.clone();
         std::thread::spawn(move || {
             let mut reader = stderr;
             let mut buf = [0u8; 256];
@@ -223,7 +246,7 @@ pub fn download_file(
                 acc.push_str(&String::from_utf8_lossy(&buf[..n]));
                 // curl рисует прогресс через возврат каретки, а не перевод строки.
                 if let Some(pct) = acc.rsplit(['\r', '\n']).find_map(parse_percent) {
-                    let _ = app2.emit(&event2, pct);
+                    progress(pct);
                 }
                 if acc.len() > 4096 {
                     acc.clear();
@@ -274,7 +297,7 @@ pub fn download_file(
             }
         }
     }
-    let _ = app.emit(event, 100u8);
+    on_progress(100);
     Ok(())
 }
 

@@ -38,6 +38,7 @@ mod sys;
 mod targets;
 mod tests;
 mod tgws;
+mod tgwsupdate;
 mod tlsprobe;
 mod toggles;
 mod tray;
@@ -221,6 +222,7 @@ pub fn run() {
             commands::developer_report,
             bg::get_klutz_release,
             bg::install_klutz_update,
+            bg::install_tgws_update,
             commands::save_report,
             commands::get_custom_lists,
             commands::save_custom_lists,

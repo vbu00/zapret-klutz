@@ -874,9 +874,17 @@ $('aboutUpdateBtn').onclick = async () => {
   const parts = [];
   if (isNewer(res.klutz)) parts.push(`<button class="link-btn" id="aboutGetKlutz">Скачать Klutz ${esc(res.klutz.latest)} →</button>`);
   if (isNewer(res.zapret)) parts.push('<button class="link-btn" id="aboutGoUpdateZapret">Обновить zapret в Настройках →</button>');
-  if (isNewer(res.tgws)) parts.push('<span>Новый TgWsProxy придёт с обновлением Klutz — он встроен в приложение.</span>');
+  // TgWsProxy обновляется сам: backend качает совместимую headless-сборку
+  // из релизов Klutz, ждать следующего установщика Klutz больше не нужно.
+  if (isNewer(res.tgws)) parts.push(`<button class="link-btn" id="aboutGetTgws">Обновить Telegram proxy до ${esc(res.tgws.latest)} →</button>`);
   const all = [res.klutz, res.zapret, res.tgws];
-  if (!all.some(isNewer) && all.every((u) => u.latest)) parts.push('<span>Всё актуально.</span>');
+  if (!res.tgws.latest) {
+    // Совместимая headless-версия не нашлась — показываем конкретную
+    // причину из tgws.error, а не «Всё актуально».
+    parts.push(`<span>TgWsProxy: ${esc(res.tgws.error || 'не удалось узнать последнюю версию')}</span>`);
+  } else if (!all.some(isNewer) && all.every((u) => u.latest)) {
+    parts.push('<span>Всё актуально.</span>');
+  }
   note.innerHTML = parts.join('<br>');
   note.classList.toggle('hidden', !parts.length);
   const getKlutz = $('aboutGetKlutz');
@@ -894,6 +902,23 @@ $('aboutUpdateBtn').onclick = async () => {
       switchPage('settings');
       scrollToCard('settingsMaintCard');
       $('checkUpdatesBtn').click();
+    };
+  }
+  const getTgws = $('aboutGetTgws');
+  if (getTgws) {
+    getTgws.onclick = async () => {
+      getTgws.disabled = true;
+      getTgws.textContent = 'Скачиваю…';
+      const r = await callSafe(window.zapret.installTgwsUpdate());
+      if (r && r.ok) {
+        fillVersions(await window.zapret.getVersions());
+        getTgws.textContent = 'Telegram-прокси обновлён';
+        showToast('Telegram proxy обновлён', 'success');
+      } else {
+        getTgws.disabled = false;
+        getTgws.textContent = 'Обновить Telegram proxy →';
+        showToast('Не удалось обновить Telegram proxy', 'error', { body: r && r.error });
+      }
     };
   }
 };

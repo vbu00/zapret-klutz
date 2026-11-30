@@ -92,8 +92,11 @@ const MOCK_HISTORY = [
     checkComponentUpdates: async () => ({
       klutz: { current: '1.2.3', latest: '1.2.3', error: null, url: 'https://github.com/vbu00/zapret-klutz/releases/latest' },
       zapret: { current: '1.9.9c', latest: '1.9.9c', error: null },
-      tgws: { current: '1.10.2', latest: '1.10.2', error: null },
+      tgws: { current: '1.10.2', latest: '1.11.0', error: null },
     }),
+    // SimpleResult { ok, error } — тот же контракт, что у install_tgws_update
+    // в commands.rs. latest выше текущей — чтобы кнопка обновления была видна.
+    installTgwsUpdate: async () => ({ ok: true, error: null }),
     copyText: async () => ({ ok: true }),
 
     pickFolder: noop,

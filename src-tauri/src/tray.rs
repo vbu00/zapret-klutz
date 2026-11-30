@@ -230,7 +230,7 @@ pub struct SwitchRow {
 pub struct TrayVersions {
     app: String,
     zapret: Option<String>,
-    tgws: &'static str,
+    tgws: String,
 }
 
 #[derive(Serialize)]
@@ -322,7 +322,11 @@ pub fn tray_menu_state(app: AppHandle) -> TrayMenuState {
             .map(|(f, score)| SwitchRow { file: f.clone(), name: pretty(f), score: *score })
             .collect(),
         tg_running: s.tg_running,
-        versions: TrayVersions { app: app.package_info().version.to_string(), zapret, tgws: crate::tgws::BUNDLED_VERSION },
+        versions: TrayVersions {
+            app: app.package_info().version.to_string(),
+            zapret,
+            tgws: crate::tgwsupdate::installed_version(&app),
+        },
     }
 }
 

@@ -1370,8 +1370,9 @@ pub fn stop_tgwsproxy(app: AppHandle) -> SimpleResult {
 
 #[tauri::command(async)]
 pub fn restart_tgwsproxy(app: AppHandle, state: State<AppState>) -> SimpleResult {
+    let _lifecycle = crate::tgws::LIFECYCLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let port = state.persisted.lock().unwrap().tgws.as_ref().map(|t| t.port).unwrap_or(0);
-    crate::tgws::stop(&app);
+    crate::tgws::stop_locked(&app);
     // taskkill возвращается раньше, чем освобождается сокет. Фиксированные
     // 400 мс не гарантировали ничего: новый процесс падал на «address in
     // use» уже после того, как команда отвечала ok, и статус залипал.
@@ -1381,7 +1382,7 @@ pub fn restart_tgwsproxy(app: AppHandle, state: State<AppState>) -> SimpleResult
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    match crate::tgws::start(&app) {
+    match crate::tgws::start_locked(&app) {
         Ok(()) => ok(),
         Err(e) => err(e),
     }
@@ -1454,6 +1455,7 @@ pub fn set_tgwsproxy_settings(
             Some(sec)
         }
     };
+    let _lifecycle = crate::tgws::LIFECYCLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     {
         let mut p = state.persisted.lock().unwrap();
         let mut s = p.tgws.clone().unwrap_or_default();
@@ -1777,7 +1779,7 @@ pub struct Versions {
     /// Версия Klutz — единственный источник: tauri.conf.json / Cargo.toml.
     app: String,
     zapret: Option<String>,
-    tgws: &'static str,
+    tgws: String,
 }
 
 #[tauri::command(async)]
@@ -1785,7 +1787,7 @@ pub fn get_versions(app: AppHandle, state: State<AppState>) -> Versions {
     Versions {
         app: app.package_info().version.to_string(),
         zapret: root_of(&state).and_then(|r| crate::maintenance::local_version(&r)),
-        tgws: crate::tgws::BUNDLED_VERSION,
+        tgws: crate::tgwsupdate::installed_version(&app),
     }
 }
 
@@ -1900,13 +1902,115 @@ pub fn check_component_updates(app: AppHandle, state: State<AppState>) -> Compon
             url: None,
         },
     };
-    let current = Some(crate::tgws::BUNDLED_VERSION.to_string());
+    let current = Some(crate::tgwsupdate::installed_version(&app));
     let tgws_url = Some("https://github.com/Flowseal/tg-ws-proxy/releases/latest".to_string());
-    let tgws = match crate::tgws::latest_upstream() {
-        Ok(latest) => ComponentUpdate { current, latest: Some(latest), error: None, url: tgws_url },
+    let tgws = match crate::tgwsupdate::latest() {
+        Ok(rel) => ComponentUpdate { current, latest: Some(rel.version), error: None, url: tgws_url },
         Err(e) => ComponentUpdate { current, latest: None, error: Some(e), url: tgws_url },
     };
     ComponentUpdates { klutz: klutz_update(&app), zapret, tgws }
+}
+
+/// Ставит скачанный TgWsProxyHeadless.exe вместо встроенного.
+///
+/// Порядок важен: подготовка (скачивание, распаковка, проверка кандидата
+/// запуском из командной строки) идёт ДО остановки рабочего прокси — если
+/// она не удалась, текущий процесс не тронут. Если провалилась уже
+/// установка, возвращаем прежний бинарник и поднимаем то, что работало.
+/// Настройки, секрет и порт не меняются: снимок выбора возвращается при
+/// любом откате.
+// Команда — в bg.rs: там тело уходит в пул блокирующих задач (сеть + ожидание).
+pub fn install_tgws_update(app: AppHandle) -> SimpleResult {
+    use crate::tgws;
+    use crate::tgwsupdate;
+    use tauri::Manager as _;
+
+    // Замок держим на весь цикл: «Включить/Выключить» из окна и трея не
+    // должны поднять прокси посреди замены бинарника.
+    let _lifecycle = tgws::LIFECYCLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let state = app.state::<AppState>();
+
+    // Снимок до любых действий: что возвращать при откате. Не читается —
+    // откатывать будет нечем, поэтому не начинаем вообще.
+    let snapshot = match tgwsupdate::read_selection(&app) {
+        Ok(sel) => sel,
+        Err(e) => {
+            return err(format!(
+                "Не удалось прочитать текущие настройки прокси, обновление отменено: {e}"
+            ))
+        }
+    };
+
+    let rel = match tgwsupdate::prepare(&app) {
+        Ok(r) => r,
+        Err(e) => {
+            return err(format!(
+                "Новая версия не скачалась или не прошла проверку, текущий прокси не тронут: {e}"
+            ))
+        }
+    };
+
+    let was_running = state
+        .tgws_pid
+        .lock()
+        .unwrap()
+        .map(|pid| tgws::pid_alive(pid))
+        .unwrap_or(false);
+    if was_running {
+        tgws::stop_locked(&app);
+    }
+
+    // Живого процесса мало: до 15 секунд ждём, что он действительно
+    // слушает порт (та же проверка, которой Klutz доверяет в других местах).
+    let wait_ready = || -> bool {
+        let settings = state.persisted.lock().unwrap().tgws.clone().unwrap_or_default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let alive = state.tgws_pid.lock().unwrap().map(tgws::pid_alive).unwrap_or(false);
+            if alive && tgws::probe_health(&settings) {
+                return true;
+            }
+            if !alive || std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    };
+
+    // Единый путь установки: активация → запуск → готовность. Любая ошибка
+    // на нём откатывает всё, что уже сделано.
+    let install = || -> Result<(), String> {
+        tgwsupdate::activate(&app, &rel)?;
+        // Прокси был выключен — включённым его не оставляем: запуск после
+        // обновления только тот, что был до него.
+        if !was_running {
+            return Ok(());
+        }
+        tgws::start_locked(&app).map_err(|e| format!("прокси не запустился: {e}"))?;
+        if wait_ready() {
+            Ok(())
+        } else {
+            Err("прокси за 15 секунд не начал принимать соединения. Проверь, не занят ли порт.".into())
+        }
+    };
+
+    if let Err(e) = install() {
+        tgws::stop_locked(&app);
+        let sel_ok = tgwsupdate::restore_selection(&app, snapshot.as_deref()).is_ok();
+        if !sel_ok {
+            return err(format!("Обновление не удалось: {e}. Не удалось вернуть выбор прежнего файла прокси."));
+        }
+        let mut rollback = String::new();
+        if was_running {
+            rollback = match tgws::start_locked(&app) {
+                Ok(()) if wait_ready() => " Прежний прокси снова работает.".into(),
+                Ok(()) => " Прежний прокси поднялся, но за 15 секунд не начал принимать соединения — включи его вручную.".into(),
+                Err(se) => format!(" Прежний прокси не вернулся ({se}) — включи его вручную."),
+            };
+        }
+        return err(format!("Новая версия не установилась: {e}.{rollback}"));
+    }
+    ok()
 }
 
 // Команда — в bg.rs: там тело уходит в пул блокирующих задач.
